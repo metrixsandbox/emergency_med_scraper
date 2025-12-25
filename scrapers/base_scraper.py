@@ -3,7 +3,10 @@ Base scraper module that defines the interface for all scrapers.
 """
 import logging
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
+
+import requests
+from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
@@ -56,3 +59,35 @@ class BaseScraper(ABC):
         # Remove extra whitespace
         content = ' '.join(content.split())
         return content
+
+    def _make_request(self, url: str) -> Optional[requests.Response]:
+        headers = getattr(self, 'headers', {})
+        timeout = getattr(self, 'timeout', 10)
+        retries = getattr(self, 'retry_count', 3)
+
+        for attempt in range(retries):
+            try:
+                resp = requests.get(url, headers=headers, timeout=timeout)
+                resp.raise_for_status()
+                return resp
+            except requests.RequestException as e:
+                logger.warning(f"Attempt {attempt+1}/{retries} failed for {url}: {str(e)}")
+                if attempt == retries - 1:
+                    logger.error(f"Failed to fetch content from {url} after {retries} attempts")
+        return None
+
+    def html_to_text(self, html: str) -> str:
+        if not html:
+            return ""
+
+        soup = BeautifulSoup(html, 'html.parser')
+        for element in soup.select('nav, header, footer, aside, .ads, .advertisement, .sidebar, script, style'):
+            element.decompose()
+        main_content = None
+        for selector in ['article', '.post-content', '.entry-content', '.content', 'main', '#content', '.article-body']:
+            main_content = soup.select_one(selector)
+            if main_content:
+                break
+
+        text = (main_content.get_text() if main_content else (soup.body.get_text() if soup.body else soup.get_text()))
+        return self.clean_content(text)

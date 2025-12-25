@@ -3,7 +3,6 @@ Web scraper for emergency medicine content.
 """
 import logging
 import datetime
-import requests
 from typing import Dict, List, Any
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
@@ -66,28 +65,7 @@ class WebScraper(BaseScraper):
             logger.error(f"Error scraping web page {self.name}: {str(e)}")
             return articles
     
-    def _make_request(self, url: str) -> requests.Response:
-        """
-        Make an HTTP request with retries.
-        
-        Args:
-            url: URL to request
-            
-        Returns:
-            Response object or None if failed
-        """
-        for attempt in range(self.retry_count):
-            try:
-                response = requests.get(url, headers=self.headers, timeout=self.timeout)
-                response.raise_for_status()
-                return response
-            except requests.RequestException as e:
-                logger.warning(f"Attempt {attempt+1}/{self.retry_count} failed for {url}: {str(e)}")
-                if attempt == self.retry_count - 1:
-                    logger.error(f"Failed to fetch content from {url} after {self.retry_count} attempts")
-                    return None
-        
-        return None
+    # Use BaseScraper._make_request
     
     def _process_element(self, element: BeautifulSoup) -> Dict[str, Any]:
         """
@@ -140,6 +118,12 @@ class WebScraper(BaseScraper):
         if not content and content_preview:
             content = content_preview
         
+        # Build a short summary from preview or content
+        summary_text = content_preview or content
+        if summary_text:
+            words = summary_text.split()
+            summary_text = ' '.join(words[:80])
+        
         # Clean the content
         content = self.clean_content(content)
         
@@ -150,7 +134,8 @@ class WebScraper(BaseScraper):
             'date': date,
             'author': author,
             'source': self.name,
-            'category': self.category
+            'category': self.category,
+            'summary': summary_text
         }
     
     def _fetch_full_content(self, url: str) -> str:
@@ -172,21 +157,4 @@ class WebScraper(BaseScraper):
         if not response:
             return ""
         
-        soup = BeautifulSoup(response.text, 'html.parser')
-        
-        # Remove navigation, headers, footers, ads, etc.
-        for element in soup.select('nav, header, footer, aside, .ads, .advertisement, .sidebar, script, style'):
-            element.decompose()
-        
-        # Try to find the main content
-        main_content = None
-        for selector in ['article', '.post-content', '.entry-content', '.content', 'main', '#content', '.article-body']:
-            main_content = soup.select_one(selector)
-            if main_content:
-                break
-        
-        if main_content:
-            return main_content.get_text()
-        else:
-            # Fallback to body if no main content found
-            return soup.body.get_text() if soup.body else ""
+        return self.html_to_text(response.text)

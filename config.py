@@ -53,7 +53,7 @@ SCRAPE_SETTINGS = {
 
 # Summarization settings
 SUMMARIZATION = {
-    'method': 'transformers',  # 'nltk' or 'transformers'
+    'method': 'nltk',  # 'nltk' or 'transformers'
     'model': 'facebook/bart-large-cnn',  # for transformers method
     'max_length': 150,  # maximum length of summary in words
     'min_length': 50,   # minimum length of summary in words

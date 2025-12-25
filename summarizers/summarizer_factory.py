@@ -6,7 +6,6 @@ from typing import Dict, Any
 
 from emergency_med_scraper.summarizers.base_summarizer import BaseSummarizer
 from emergency_med_scraper.summarizers.nltk_summarizer import NLTKSummarizer
-from emergency_med_scraper.summarizers.transformer_summarizer import TransformerSummarizer
 from emergency_med_scraper.config import SUMMARIZATION
 
 logger = logging.getLogger(__name__)
@@ -25,11 +24,9 @@ class SummarizerFactory:
         Raises:
             ValueError: If summarization method is not supported
         """
-        method = SUMMARIZATION.get('method', 'transformers')
+        method = SUMMARIZATION.get('method', 'nltk')
         
         if method == 'nltk':
             return NLTKSummarizer(SUMMARIZATION)
-        elif method == 'transformers':
-            return TransformerSummarizer(SUMMARIZATION)
         else:
             raise ValueError(f"Unsupported summarization method: {method}")

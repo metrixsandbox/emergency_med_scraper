@@ -4,12 +4,11 @@ Anki flashcard generator for emergency medicine content.
 import logging
 import os
 import datetime
-import re
 import genanki
-import random
 from typing import Dict, Any, List
 
 from emergency_med_scraper.config import ANKI
+from emergency_med_scraper.utils.helpers import truncate_text
 
 logger = logging.getLogger(__name__)
 
@@ -80,14 +79,13 @@ class AnkiGenerator:
             templates=templates
         )
     
-    def generate_flashcards(self, articles: List[Dict[str, Any]], summaries: Dict[str, str]) -> str:
+    def generate_flashcards(self, articles: List[Dict[str, Any]], answer_source: str = "summary") -> str:
         """
-        Generate Anki flashcards from articles and their summaries.
+        Generate Anki flashcards from articles.
         
         Args:
             articles: List of article dictionaries
-            summaries: Dictionary mapping article URLs to their summaries
-            
+        
         Returns:
             Path to the generated Anki deck file
         """
@@ -97,26 +95,15 @@ class AnkiGenerator:
         deck_id = self._generate_id(self.deck_name + str(datetime.datetime.now().date()))
         deck = genanki.Deck(deck_id, self.deck_name)
         
-        # Add notes to the deck
         for article in articles:
-            url = article.get('url', '')
-            summary = summaries.get(url, '')
-            
-            if not summary:
-                logger.warning(f"No summary found for article: {article.get('title', 'Unknown')}")
-                continue
-            
-            # Generate flashcards for this article
-            cards = self._generate_cards_for_article(article, summary)
-            
-            # Add cards to the deck
+            cards = self._generate_cards_for_article(article, answer_source=answer_source)
             for card in cards:
                 note = genanki.Note(
                     model=self.model,
                     fields=[
                         card['question'],
                         card['answer'],
-                        f"{article.get('title', 'Unknown')} ({article.get('source', 'Unknown')})",
+                        article.get('url', ''),
                         datetime.datetime.now().strftime('%Y-%m-%d')
                     ],
                     tags=self.tags + [article.get('category', 'uncategorized')]
@@ -134,153 +121,34 @@ class AnkiGenerator:
         
         return filepath
     
-    def _generate_cards_for_article(self, article: Dict[str, Any], summary: str) -> List[Dict[str, str]]:
+    def _generate_cards_for_article(self, article: Dict[str, Any], answer_source: str = "summary") -> List[Dict[str, str]]:
         """
-        Generate flashcards for a single article.
+        Generate flashcards for a single article from its content.
         
         Args:
             article: Article dictionary
-            summary: Article summary
-            
+        
         Returns:
             List of flashcard dictionaries with 'question' and 'answer' keys
         """
         cards = []
         title = article.get('title', 'Unknown Article')
+        content = article.get('content', '')
+        summary = article.get('summary', '')
+        url = article.get('url', '')
         
         # Generate a question-answer pair based on the title
-        title_card = self._generate_title_card(title, summary)
-        if title_card:
-            cards.append(title_card)
-        
-        # Generate additional cards based on the content
-        content_cards = self._generate_content_cards(article, summary)
-        cards.extend(content_cards)
-        
-        # Limit the number of cards per article
-        return cards[:self.cards_per_article]
-    
-    def _generate_title_card(self, title: str, summary: str) -> Dict[str, str]:
-        """
-        Generate a flashcard based on the article title.
-        
-        Args:
-            title: Article title
-            summary: Article summary
-            
-        Returns:
-            Flashcard dictionary with 'question' and 'answer' keys
-        """
-        # Remove any question marks from the title
-        title = title.rstrip('?')
-        
-        # Create a question from the title
         question = f"What are the key points about {title}?"
+        answer_text = (summary if answer_source == "summary" else content) or summary or content
+        # Keep answers concise for main card
+        answer = truncate_text(answer_text, max_length=600)
+        cards.append({'question': question, 'answer': answer})
         
-        # Use the summary as the answer
-        answer = summary
-        
-        return {
-            'question': question,
-            'answer': answer
-        }
-    
-    def _generate_content_cards(self, article: Dict[str, Any], summary: str) -> List[Dict[str, str]]:
-        """
-        Generate flashcards based on the article content.
-        
-        Args:
-            article: Article dictionary
-            summary: Article summary
-            
-        Returns:
-            List of flashcard dictionaries with 'question' and 'answer' keys
-        """
-        cards = []
-        
-        # Extract key sentences from the summary
-        sentences = re.split(r'(?<=[.!?])\s+', summary)
-        
-        # Generate cards based on key information patterns
-        for sentence in sentences:
-            if len(sentence.split()) < 5:
-                continue
-                
-            # Look for sentences with key medical terms or patterns
-            if any(term in sentence.lower() for term in [
-                'treatment', 'diagnosis', 'symptoms', 'management', 'protocol',
-                'guideline', 'medication', 'drug', 'therapy', 'procedure',
-                'risk factor', 'complication', 'prognosis', 'mortality'
-            ]):
-                # Create a question by replacing key information with a blank
-                question = self._create_question_from_sentence(sentence)
-                if question != sentence:  # Only add if we created a different question
-                    cards.append({
-                        'question': question,
-                        'answer': sentence
-                    })
-        
-        # If we couldn't generate enough content cards, create some generic ones
-        if len(cards) < self.cards_per_article - 1:
-            category = article.get('category', 'uncategorized')
-            title = article.get('title', 'Unknown')
-            
-            # Add a generic question about the topic
+        # Optionally, add one extra detail card when content is long
+        paragraphs = [p.strip() for p in content.split('\n') if len(p.strip().split()) > 5]
+        if paragraphs:
             cards.append({
-                'question': f"What is the recommended approach for {title.lower()}?",
-                'answer': summary
+                'question': f"Detail from {title}:",
+                'answer': truncate_text(paragraphs[0], max_length=800)
             })
-            
-            # Add a question about clinical implications
-            cards.append({
-                'question': f"What are the clinical implications of {title.lower()}?",
-                'answer': f"Based on {title}: {summary}"
-            })
-        
         return cards
-    
-    def _create_question_from_sentence(self, sentence: str) -> str:
-        """
-        Create a question by replacing key information in a sentence with a blank.
-        
-        Args:
-            sentence: Sentence to convert to a question
-            
-        Returns:
-            Question string
-        """
-        # Try to identify key medical terms or numbers to replace
-        patterns = [
-            (r'\b\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?\s*(?:mg|mcg|g|mL|L|%|mmol|units|hours|days)\b', 'dosage or measurement'),
-            (r'\b(?:should|must|recommended to)\s+(\w+(?:\s+\w+){0,5})', 'recommended action'),
-            (r'\b(?:increased|decreased|higher|lower|elevated|reduced)\s+(?:risk|chance|probability|likelihood|rate)\b', 'risk assessment'),
-            (r'\b(?:first-line|second-line|initial|primary|secondary|alternative)\s+(?:treatment|therapy|management|approach|option)\b', 'treatment recommendation')
-        ]
-        
-        modified = sentence
-        for pattern, replacement in patterns:
-            match = re.search(pattern, modified, re.IGNORECASE)
-            if match:
-                modified = modified[:match.start()] + f"[{replacement}]" + modified[match.end():]
-                break
-        
-        # If no patterns matched, try to create a fill-in-the-blank question
-        if modified == sentence:
-            words = sentence.split()
-            if len(words) >= 5:
-                # Replace a random important word or phrase
-                important_indices = []
-                for i, word in enumerate(words):
-                    if len(word) > 4 and word.lower() not in ['should', 'would', 'could', 'about', 'their', 'there', 'these', 'those']:
-                        important_indices.append(i)
-                
-                if important_indices:
-                    idx = random.choice(important_indices)
-                    words[idx] = "[...]"
-                    modified = ' '.join(words)
-        
-        # Convert to a question if it's not already
-        if not modified.endswith('?'):
-            modified += '?'
-        
-        return modified

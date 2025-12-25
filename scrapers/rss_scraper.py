@@ -4,9 +4,7 @@ RSS feed scraper for emergency medicine content.
 import logging
 import datetime
 import feedparser
-import requests
 from typing import Dict, List, Any
-from bs4 import BeautifulSoup
 
 from emergency_med_scraper.scrapers.base_scraper import BaseScraper
 from emergency_med_scraper.config import SCRAPE_SETTINGS
@@ -84,23 +82,31 @@ class RSSFeedScraper(BaseScraper):
         # Extract author
         author = entry.get('author', 'Unknown')
         
-        # Extract content
+        # Extract content and preview
+        preview = ""
         content = ""
         if 'content' in entry and entry.content:
             for content_item in entry.content:
                 if 'value' in content_item:
                     content += content_item.value
-        elif 'summary' in entry:
-            content = entry.summary
+        if not content and 'summary' in entry:
+            preview = entry.summary
         
-        # If content is HTML, parse it
-        if content and ('<' in content and '>' in content):
-            soup = BeautifulSoup(content, 'html.parser')
-            content = soup.get_text()
+        # Normalize HTML to text
+        if content:
+            content = self.html_to_text(content)
+        if preview:
+            preview = self.html_to_text(preview)
         
         # If content is still empty or too short, fetch the full article
         if not content or len(content.split()) < 50:
             content = self._fetch_full_content(url)
+        
+        # Build a short summary from preview or content
+        summary_text = preview or content
+        if summary_text:
+            words = summary_text.split()
+            summary_text = ' '.join(words[:80])
         
         # Clean the content
         content = self.clean_content(content)
@@ -112,7 +118,8 @@ class RSSFeedScraper(BaseScraper):
             'date': date,
             'author': author,
             'source': self.name,
-            'category': self.category
+            'category': self.category,
+            'summary': summary_text
         }
     
     def _fetch_full_content(self, url: str) -> str:
@@ -129,35 +136,7 @@ class RSSFeedScraper(BaseScraper):
             return ""
         
         logger.info(f"Fetching full content from: {url}")
-        
-        for attempt in range(self.retry_count):
-            try:
-                response = requests.get(url, headers=self.headers, timeout=self.timeout)
-                response.raise_for_status()
-                
-                soup = BeautifulSoup(response.text, 'html.parser')
-                
-                # Remove navigation, headers, footers, ads, etc.
-                for element in soup.select('nav, header, footer, aside, .ads, .advertisement, .sidebar, script, style'):
-                    element.decompose()
-                
-                # Try to find the main content
-                main_content = None
-                for selector in ['article', '.post-content', '.entry-content', '.content', 'main', '#content', '.article-body']:
-                    main_content = soup.select_one(selector)
-                    if main_content:
-                        break
-                
-                if main_content:
-                    return main_content.get_text()
-                else:
-                    # Fallback to body if no main content found
-                    return soup.body.get_text() if soup.body else ""
-                
-            except requests.RequestException as e:
-                logger.warning(f"Attempt {attempt+1}/{self.retry_count} failed for {url}: {str(e)}")
-                if attempt == self.retry_count - 1:
-                    logger.error(f"Failed to fetch content from {url} after {self.retry_count} attempts")
-                    return ""
-        
-        return ""
+        response = self._make_request(url)
+        if not response:
+            return ""
+        return self.html_to_text(response.text)

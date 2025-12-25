@@ -9,28 +9,30 @@ import os
 import sys
 import logging
 import argparse
-import datetime
 import time
 import schedule
 from typing import Dict, List, Any
-from pathlib import Path
-
-# Set up logging before imports
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler('scraper.log')
-    ]
-)
-logger = logging.getLogger(__name__)
 
 # Import project modules
 from emergency_med_scraper.scrapers.scraper_factory import ScraperFactory
-from emergency_med_scraper.summarizers.summarizer_factory import SummarizerFactory
 from emergency_med_scraper.anki_integration.anki_generator import AnkiGenerator
-from emergency_med_scraper.config import SCRAPE_SETTINGS, ANKI
+from emergency_med_scraper.config import SCRAPE_SETTINGS, ANKI, LOGGING
+_level = getattr(logging, str(LOGGING.get('level', 'INFO')).upper(), logging.INFO)
+_fmt = LOGGING.get('format', '%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+
+root_logger = logging.getLogger()
+root_logger.setLevel(_level)
+root_logger.handlers = []
+
+_stream = logging.StreamHandler()
+_stream.setFormatter(logging.Formatter(_fmt))
+root_logger.addHandler(_stream)
+
+_file = logging.FileHandler(LOGGING.get('file', 'scraper.log'))
+_file.setFormatter(logging.Formatter(_fmt))
+root_logger.addHandler(_file)
+
+logger = logging.getLogger(__name__)
 
 
 class EmergencyMedScraper:
@@ -39,7 +41,6 @@ class EmergencyMedScraper:
     def __init__(self):
         """Initialize the scraper application."""
         self.scrapers = ScraperFactory.create_all_scrapers()
-        self.summarizer = SummarizerFactory.create_summarizer()
         self.anki_generator = AnkiGenerator()
         
         # Create output directory for Anki decks
@@ -47,22 +48,15 @@ class EmergencyMedScraper:
         
         logger.info("Emergency Medicine Scraper initialized")
     
-    def run(self):
+    def run(self, answer_source: str = "summary"):
         """Run the scraper once."""
         logger.info("Starting scraper run")
         
         # Step 1: Scrape articles from all sources
         articles = self._scrape_articles()
         
-        if not articles:
-            logger.warning("No articles found")
-            return
-        
-        # Step 2: Generate summaries for all articles
-        summaries = self._generate_summaries(articles)
-        
-        # Step 3: Generate Anki flashcards
-        deck_path = self._generate_flashcards(articles, summaries)
+        # Step 2: Generate Anki flashcards directly from articles
+        deck_path = self._generate_flashcards(articles, answer_source=answer_source)
         
         logger.info(f"Scraper run completed. Anki deck saved to: {deck_path}")
         return deck_path
@@ -80,64 +74,53 @@ class EmergencyMedScraper:
             except Exception as e:
                 logger.error(f"Error scraping {scraper.name}: {str(e)}")
         
-        logger.info(f"Total articles scraped: {len(all_articles)}")
-        return all_articles
-    
-    def _generate_summaries(self, articles: List[Dict[str, Any]]) -> Dict[str, str]:
-        """Generate summaries for all articles."""
-        summaries = {}
-        
-        for article in articles:
-            try:
-                url = article.get('url', '')
-                title = article.get('title', 'Untitled')
-                content = article.get('content', '')
-                
-                logger.info(f"Generating summary for: {title}")
-                summary = self.summarizer.summarize(content, title)
-                
-                summaries[url] = summary
-                logger.debug(f"Summary generated for {title}: {summary[:100]}...")
-            except Exception as e:
-                logger.error(f"Error generating summary for {article.get('title', 'Unknown')}: {str(e)}")
-        
-        logger.info(f"Generated {len(summaries)} summaries")
+        # Deduplicate by URL
+        seen_urls = set()
+        unique_articles: List[Dict[str, Any]] = []
+        for art in all_articles:
+            url = art.get('url') or ''
+            if url and url in seen_urls:
+                continue
+            seen_urls.add(url)
+            unique_articles.append(art)
 
-        # Save summaries as JSON for web app access
+        logger.info(f"Total unique articles scraped: {len(unique_articles)}")
+        
+        # Save articles as JSON for web app access
         import os, json
         summaries_dir = os.path.join(os.path.dirname(__file__), 'summaries')
         os.makedirs(summaries_dir, exist_ok=True)
-        summaries_path = os.path.join(summaries_dir, 'latest_summaries.json')
+        articles_path = os.path.join(summaries_dir, 'latest_articles.json')
         try:
-            with open(summaries_path, 'w', encoding='utf-8') as f:
-                json.dump(summaries, f, ensure_ascii=False, indent=2)
-            logger.info(f"Summaries saved to {summaries_path}")
+            with open(articles_path, 'w', encoding='utf-8') as f:
+                json.dump(unique_articles, f, ensure_ascii=False, indent=2)
+            logger.info(f"Articles saved to {articles_path}")
         except Exception as e:
-            logger.error(f"Error saving summaries to JSON: {str(e)}")
-
-        return summaries
+            logger.error(f"Error saving articles to JSON: {str(e)}")
+        
+        return unique_articles
     
-    def _generate_flashcards(self, articles: List[Dict[str, Any]], summaries: Dict[str, str]) -> str:
-        """Generate Anki flashcards from articles and summaries."""
+    def _generate_flashcards(self, articles: List[Dict[str, Any]], answer_source: str = "summary") -> str:
+        """Generate Anki flashcards from articles."""
         try:
             logger.info("Generating Anki flashcards")
-            deck_path = self.anki_generator.generate_flashcards(articles, summaries)
+            deck_path = self.anki_generator.generate_flashcards(articles, answer_source=answer_source)
             return deck_path
         except Exception as e:
             logger.error(f"Error generating Anki flashcards: {str(e)}")
             return ""
 
 
-def schedule_runs():
+def schedule_runs(answer_source: str = "summary"):
     """Schedule regular runs of the scraper."""
     scraper = EmergencyMedScraper()
     
     # Run immediately
-    scraper.run()
+    scraper.run(answer_source=answer_source)
     
     # Schedule future runs
     frequency_hours = SCRAPE_SETTINGS.get('frequency', 24)
-    schedule.every(frequency_hours).hours.do(scraper.run)
+    schedule.every(frequency_hours).hours.do(scraper.run, answer_source=answer_source)
     
     logger.info(f"Scheduled scraper to run every {frequency_hours} hours")
     
@@ -160,6 +143,12 @@ def main():
         action="store_true", 
         help="Enable debug logging"
     )
+    parser.add_argument(
+        "--answer-source",
+        choices=["summary", "content"],
+        default="summary",
+        help="Choose which field to use for Anki answers (summary or full content)"
+    )
     
     args = parser.parse_args()
     
@@ -171,12 +160,12 @@ def main():
         if args.run_once:
             # Run once and exit
             scraper = EmergencyMedScraper()
-            deck_path = scraper.run()
+            deck_path = scraper.run(answer_source=args.answer_source)
             if deck_path:
                 print(f"\nAnki deck generated: {deck_path}")
         else:
             # Run on schedule
-            schedule_runs()
+            schedule_runs(answer_source=args.answer_source)
     except KeyboardInterrupt:
         logger.info("Scraper stopped by user")
         sys.exit(0)

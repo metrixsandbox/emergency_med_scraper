@@ -17,8 +17,8 @@ class BaseSummarizer(ABC):
         Args:
             config: Dictionary containing summarization configuration
         """
-        self.max_length = config.get('max_length', 150)
-        self.min_length = config.get('min_length', 50)
+        self.max_length = config.get('max_length', 500)  # Increased from 150
+        self.min_length = config.get('min_length', 200)  # Increased from 50
         self.config = config
         logger.info(f"Initialized {self.__class__.__name__}")
     
